@@ -72,6 +72,13 @@ jobs:
           open(p, 'w').write(s.replace(anchor, patch, 1))
           print('vmm_api.c patched')
           PY
+          export AARCHMRS_DIR="$RUNNER_TEMP/aarchmrs"
+          mkdir -p "$AARCHMRS_DIR" /tmp/aarchmrs_x
+          curl -fsSL -A 'Mozilla/5.0' -o /tmp/aarchmrs.tar.gz "https://developer.arm.com/-/cdn-downloads/permalink/Exploration-Tools-OS-Machine-Readable-Data/AARCHMRS_BSD/AARCHMRS_OPENSOURCE_A_profile_FAT-2026-12.tar.gz"
+          tar -xzf /tmp/aarchmrs.tar.gz -C /tmp/aarchmrs_x
+          cp "$(find /tmp/aarchmrs_x -name Instructions.json | head -1)" "$AARCHMRS_DIR/"
+          cp "$(find /tmp/aarchmrs_x -name Registers.json | head -1)" "$AARCHMRS_DIR/"
+          ls -la "$AARCHMRS_DIR"
           mkdir -p build/asm
           gh release download kernel.72b4d3a7325d -R Snowyyyyyy1/kernelminis-engine --pattern vmlinux --pattern modules.cpio --dir build
           gh release download kernel.72b4d3a7325d -R Snowyyyyyy1/kernelminis-engine --pattern host.h --dir build/asm
