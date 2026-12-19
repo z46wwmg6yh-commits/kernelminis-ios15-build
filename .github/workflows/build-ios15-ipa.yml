@@ -62,12 +62,12 @@ jobs:
           s = open(p).read()
           anchor = '    return (size_t)(target < min_size ? min_size : target);\n}'
           patch = '''    // KernelMinis iOS15 low-memory cap: 2-3GB iPads cannot back a >512MB guest.
-    if (memsize > 0 && memsize <= (3ULL << 30)) {
-        const uint64_t low_mem_cap = 512ULL << 20;
-        if (target > low_mem_cap) target = low_mem_cap;
-    }
-    return (size_t)(target < min_size ? min_size : target);
-}'''
+          if (memsize > 0 && memsize <= (3ULL << 30)) {
+          const uint64_t low_mem_cap = 512ULL << 20;
+          if (target > low_mem_cap) target = low_mem_cap;
+          }
+          return (size_t)(target < min_size ? min_size : target);
+          }'''
           assert anchor in s, 'vmm_api anchor not found'
           open(p, 'w').write(s.replace(anchor, patch, 1))
           print('vmm_api.c patched')
