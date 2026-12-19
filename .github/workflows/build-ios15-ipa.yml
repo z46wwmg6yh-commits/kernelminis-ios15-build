@@ -104,6 +104,16 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain \
             || echo "Metal toolchain unavailable — FFmpeg will drop the Metal deinterlace filter (non-fatal)"
 
+      - name: Prepare Alpine rootfs (legacy iSH resource)
+        run: |
+          set -uo pipefail
+          if [ -f deps/resources/alpine-rootfs.zip ]; then
+            echo "alpine-rootfs.zip already present"
+          else
+            export PATH="$(brew --prefix lld)/bin:$(brew --prefix go)/bin:$(brew --prefix llvm)/bin:$PATH"
+            ./deps/prepare_alpine_rootfs.sh
+          fi
+
       - name: Build native dependencies
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
