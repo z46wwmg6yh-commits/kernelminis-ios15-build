@@ -39,6 +39,11 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/overlay.tar.gz" -o /tmp/overlay.tar.gz
           tar xzf /tmp/overlay.tar.gz -C .
           test -f src/ios/Backports/IOS15Stubs.swift
+          # The standalone OffloadBridge validation package manifest breaks
+          # xcodebuild package resolution on CI (its sources live under
+          # Sources/OpenMinisExecution/OffloadBridge, outside the package root).
+          # The app target compiles those sources directly; drop the manifest.
+          rm -f src/ios/Execution/OffloadBridge/Package.swift
           echo "overlay applied"
 
       - name: Preflight and build configuration
