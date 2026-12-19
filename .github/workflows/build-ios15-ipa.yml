@@ -73,11 +73,10 @@ jobs:
           print('vmm_api.c patched')
           PY
           export AARCHMRS_DIR="$RUNNER_TEMP/aarchmrs"
-          mkdir -p "$AARCHMRS_DIR" /tmp/aarchmrs_x
-          curl -fsSL -A 'Mozilla/5.0' -o /tmp/aarchmrs.tar.gz "https://developer.arm.com/-/cdn-downloads/permalink/Exploration-Tools-OS-Machine-Readable-Data/AARCHMRS_BSD/AARCHMRS_OPENSOURCE_A_profile_FAT-2026-12.tar.gz"
-          tar -xzf /tmp/aarchmrs.tar.gz -C /tmp/aarchmrs_x
-          cp "$(find /tmp/aarchmrs_x -name Instructions.json | head -1)" "$AARCHMRS_DIR/"
-          cp "$(find /tmp/aarchmrs_x -name Registers.json | head -1)" "$AARCHMRS_DIR/"
+          mkdir -p "$AARCHMRS_DIR"
+          # ARM took the 2025-12 archive down; the 2025-03 mirror has the register names this generator expects.
+          curl -fsSL -o "$AARCHMRS_DIR/Instructions.json" "https://raw.githubusercontent.com/fooptrvoid/arm-mrs-2025-03-aarchmrs/main/Instructions.json"
+          curl -fsSL -o "$AARCHMRS_DIR/Registers.json" "https://raw.githubusercontent.com/fooptrvoid/arm-mrs-2025-03-aarchmrs/main/Registers.json"
           ls -la "$AARCHMRS_DIR"
           mkdir -p build/asm
           gh release download kernel.72b4d3a7325d -R Snowyyyyyy1/kernelminis-engine --pattern vmlinux --pattern modules.cpio --dir build
