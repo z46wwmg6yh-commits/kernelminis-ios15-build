@@ -46,6 +46,48 @@ jobs:
           rm -f src/ios/Execution/OffloadBridge/Package.swift
           echo "overlay applied"
 
+      - name: Setup Go (for Swipterm engine build)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: km/deps/kernelminis-engine/go.mod
+
+      - name: Build patched Swipterm engine (low-memory iPad cap)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd deps/kernelminis-engine
+          python3 - <<'PY'
+          p = 'VMM/host/vmm_api.c'
+          s = open(p).read()
+          anchor = '    return (size_t)(target < min_size ? min_size : target);\n}'
+          patch = '''    // KernelMinis iOS15 low-memory cap: 2-3GB iPads cannot back a >512MB guest.
+    if (memsize > 0 && memsize <= (3ULL << 30)) {
+        const uint64_t low_mem_cap = 512ULL << 20;
+        if (target > low_mem_cap) target = low_mem_cap;
+    }
+    return (size_t)(target < min_size ? min_size : target);
+}'''
+          assert anchor in s, 'vmm_api anchor not found'
+          open(p, 'w').write(s.replace(anchor, patch, 1))
+          print('vmm_api.c patched')
+          PY
+          mkdir -p build/asm
+          gh release download kernel.72b4d3a7325d -R Snowyyyyyy1/kernelminis-engine --pattern vmlinux --pattern modules.cpio --dir build
+          gh release download kernel.72b4d3a7325d -R Snowyyyyyy1/kernelminis-engine --pattern host.h --dir build/asm
+          gh release download guest.ec55540169c8 -R Snowyyyyyy1/kernelminis-engine --pattern initramfs.cpio.gz --dir build
+          go run ./internal/cmd/build_libswipterm
+          ls -la Frameworks build | head -30
+          python3 - <<'PY'
+          import re
+          s = open('Package.swift').read()
+          s = re.sub(r'\.binaryTarget\(\s*name: "LibSwipterm",.*?\n\s*\),', '.binaryTarget(name: "LibSwipterm", path: "Frameworks/LibSwipterm.xcframework"),', s, count=1, flags=re.S)
+          s = re.sub(r'\.binaryTarget\(\s*name: "LibSwiptermKernel",.*?\n\s*\),', '.binaryTarget(name: "LibSwiptermKernel", path: "Frameworks/LibSwiptermKernel.xcframework"),', s, count=1, flags=re.S)
+          open('Package.swift', 'w').write(s)
+          print('Package.swift switched to local frameworks')
+          PY
+          grep -n 'binaryTarget' Package.swift
+
       - name: Preflight and build configuration
         run: |
           set -euo pipefail
