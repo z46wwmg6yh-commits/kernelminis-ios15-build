@@ -1,0 +1,253 @@
+name: Build KernelMinis iOS 15 IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_name:
+        description: "Artifact name"
+        required: false
+        default: "KernelMinis-iOS15-unsigned-ipa"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: km-ios15-ipa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 330
+    defaults:
+      run:
+        working-directory: km
+
+    steps:
+      - name: Checkout KernelMinis (pinned) with submodules
+        uses: actions/checkout@v4
+        with:
+          repository: Snowyyyyyy1/KernelMinis
+          ref: 8f6dc0a59a8a46719fe4b6443bddf83c1c94a755
+          submodules: recursive
+          fetch-depth: 1
+          path: km
+
+      - name: Apply iOS 15 overlay
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/main/overlay.tar.gz" -o /tmp/overlay.tar.gz
+          tar xzf /tmp/overlay.tar.gz -C .
+          test -f src/ios/Backports/IOS15Stubs.swift
+          echo "overlay applied"
+
+      - name: Preflight and build configuration
+        run: |
+          set -euo pipefail
+          echo "::group::toolchain"
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun -sdk iphoneos --show-sdk-version)"
+          swift --version
+          echo "::endgroup::"
+
+          echo "::group::submodules"
+          for d in deps/ish deps/proot deps/kernelminis-engine; do
+            n=$(ls -A "$d" 2>/dev/null | wc -l | tr -d ' ')
+            echo "$d: $n entries"
+            if [ "$n" -lt 3 ]; then
+              echo "::error::$d submodule was not checked out"
+              exit 1
+            fi
+          done
+          echo "::endgroup::"
+
+          echo "::group::build configuration"
+          if [ ! -f src/ios/Configs/ProviderCustomization.xcconfig ]; then
+            cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+               src/ios/Configs/ProviderCustomization.xcconfig
+          fi
+          chmod +x deps/*.sh scripts/*.sh 2>/dev/null || true
+          find deps -maxdepth 3 \( -name configure -o -name install-sh -o -name config.guess \
+            -o -name config.sub -o -name compile -o -name depcomp -o -name missing \) \
+            -exec chmod +x {} + 2>/dev/null || true
+          grep -o 'IPHONEOS_DEPLOYMENT_TARGET = [^;]*;' src/ios/Minis.xcodeproj/project.pbxproj \
+            | sort | uniq -c
+          echo "::endgroup::"
+
+      - name: Restore native dependency cache
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            km/deps/lame-build
+            km/deps/frameworks
+            km/deps/libs
+            km/deps/include
+            km/deps/resources
+            km/deps/rclone-build
+          key: km-ios15-deps-${{ hashFiles('km/deps/*.sh') }}
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          brew install ninja llvm lld libarchive pkg-config go
+          python3 -m pip install --quiet --break-system-packages meson || \
+            python3 -m pip install --quiet meson
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix go)/bin" >> "$GITHUB_PATH"
+          xcodebuild -downloadComponent MetalToolchain \
+            || echo "Metal toolchain unavailable — FFmpeg will drop the Metal deinterlace filter (non-fatal)"
+
+      - name: Build native dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -uo pipefail
+          export PATH="$(brew --prefix lld)/bin:$(brew --prefix go)/bin:$(brew --prefix llvm)/bin:$PATH"
+          for step in build_lame.sh build_ffmpeg.sh build_ish.sh build_rclone_ios.sh; do
+            echo "::group::deps/$step"
+            if ./deps/$step; then
+              echo "OK deps/$step"
+            else
+              rc=$?
+              echo "::error::deps/$step failed with exit $rc"
+              exit $rc
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Save native dependency cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            km/deps/lame-build
+            km/deps/frameworks
+            km/deps/libs
+            km/deps/include
+            km/deps/resources
+            km/deps/rclone-build
+          key: km-ios15-deps-${{ hashFiles('km/deps/*.sh') }}
+
+      - name: Build Minis.app (unsigned)
+        id: xcodebuild
+        run: |
+          set -uo pipefail
+          set +e
+          xcodebuild \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+
+          awk '/: error: /' xcodebuild.log | sort -u > errors.txt || true
+          if [ -s errors.txt ]; then
+            echo "::group::distinct error signatures"
+            awk '/: error: /' xcodebuild.log | sed 's/.*: error: //' | sort | uniq -c | sort -rn | tee error_summary.txt
+            echo "::endgroup::"
+          else
+            : > error_summary.txt
+          fi
+          echo "xcodebuild exit status: $STATUS"
+          exit $STATUS
+
+      - name: Verify deployment target and prune iOS 16+ extensions
+        run: |
+          set -uo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP"
+          MAIN_MIN=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist" 2>/dev/null || echo unknown)
+          echo "main app MinimumOSVersion: $MAIN_MIN"
+          if [ "$MAIN_MIN" != "15.0" ]; then
+            echo "::error::expected the app to target iOS 15.0, got '$MAIN_MIN'"
+            exit 1
+          fi
+          for appex in "$APP"/PlugIns/*.appex; do
+            [ -d "$appex" ] || continue
+            MIN=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$appex/Info.plist" 2>/dev/null || echo 0)
+            echo "extension $(basename "$appex"): MinimumOSVersion=$MIN"
+            NEEDS=$(python3 -c "import sys;v=sys.argv[1];p=[int(x) for x in v.split('.')[:2] if x.isdigit()];print(1 if (p+[0,0])[:2] > [15,0] else 0)" "$MIN" || echo 0)
+            if [ "$NEEDS" = "1" ]; then
+              echo "  -> needs iOS $MIN, dropping from this build"
+              rm -rf "$appex"
+            fi
+          done
+          BIN="$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          echo "::group::iOS 16+ framework load commands"
+          xcrun otool -L "$BIN" | grep -E "AppIntents|ActivityKit|CoreTransferable|AlarmKit|WeatherKit" || echo "(none)"
+          echo "::endgroup::"
+
+      - name: Normalise min-OS stamps
+        run: |
+          set -uo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP"
+          python3 scripts/patch_min_os.py "$APP" 15.0 || echo "patch_min_os.py reported no changes"
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] || continue
+            codesign --force --sign - --timestamp=none "$fw" 2>/dev/null || true
+          done
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry KernelMinis-unsigned.ipa Payload
+          ls -lh KernelMinis-unsigned.ipa
+          unzip -l KernelMinis-unsigned.ipa | head -20
+
+      - name: Collect build report
+        if: always()
+        run: |
+          set -uo pipefail
+          {
+            echo "# Build report"
+            echo
+            echo "- ref: ${GITHUB_REF}"
+            echo "- sha: ${GITHUB_SHA}"
+            echo "- runner: $(sw_vers -productVersion) $(uname -m)"
+            echo "- xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo
+            echo "## Distinct error signatures"
+            echo '```'
+            cat error_summary.txt 2>/dev/null || echo "(none)"
+            echo '```'
+            echo
+            echo "## Unique error lines"
+            echo '```'
+            head -400 errors.txt 2>/dev/null || echo "(none)"
+            echo '```'
+          } > build-report.md
+          tail -c 200000 xcodebuild.log > xcodebuild-tail.log 2>/dev/null || true
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name || 'KernelMinis-iOS15-unsigned-ipa' }}
+          path: km/KernelMinis-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-report
+          path: |
+            km/build-report.md
+            km/errors.txt
+            km/error_summary.txt
+            km/xcodebuild-tail.log
+          if-no-files-found: warn
+          retention-days: 14
